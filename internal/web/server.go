@@ -38,6 +38,10 @@ type Backend interface {
 	Clips() []app.Clip
 	ClipPath(name string) (string, bool)
 	SubscribeEvents() ([]pipeline.Event, <-chan pipeline.Event, func())
+	// AI 高光审核队列管理
+	AIQueueSnapshot() []pipeline.QueueSnapshot
+	ApproveAIQueue(id string) error
+	RejectAIQueue(id, reason string) error
 }
 
 // Server 监控面板 HTTP 服务：REST API + SSE 实时推送 + 内嵌前端。
@@ -104,6 +108,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/control/restart", s.handleRestart)
 	mux.HandleFunc("POST /api/control/trigger", s.handleTrigger)
 	mux.HandleFunc("POST /api/control/stop-recording", s.handleStopRecording)
+	// AI 高光审核队列（DeepSeek 语义检测的人工闸门）
+	mux.HandleFunc("GET /api/ai-queue", s.handleAIQueue)
+	mux.HandleFunc("POST /api/ai-queue/{id}/approve", s.handleAIApprove)
+	mux.HandleFunc("POST /api/ai-queue/{id}/reject", s.handleAIReject)
 	mux.Handle("GET /assets/", s.assetHandler())
 	mux.HandleFunc("GET /", s.handleIndex)
 	return s.guard(mux)
@@ -261,6 +269,44 @@ func (s *Server) handleStopRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- AI 高光审核队列 ----
+
+func (s *Server) handleAIQueue(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": s.backend.AIQueueSnapshot(),
+	})
+}
+
+func (s *Server) handleAIApprove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "缺少队列 ID")
+		return
+	}
+	if err := s.backend.ApproveAIQueue(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleAIReject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "缺少队列 ID")
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeJSON(r, &body) // reason 可选，不强制
+	if err := s.backend.RejectAIQueue(id, body.Reason); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 // handleEvents 通过 SSE 推送状态、事件与日志。

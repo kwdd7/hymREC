@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Maicarons/hymREC/internal/ai"
 	"github.com/Maicarons/hymREC/internal/asr"
 	"github.com/Maicarons/hymREC/internal/bili"
 	"github.com/Maicarons/hymREC/internal/config"
@@ -42,6 +43,12 @@ type Pipeline struct {
 	dmClient  *danmaku.Client
 
 	dmDensity *densityCounter
+
+	// ai Highlighter 高光语义审核接口；关闭时为 noopHighlighter（直接放行）。
+	ai ai.Highlighter
+
+	// aiQueue 待人工确认的 AI 审核队列。
+	aiQueue *aiQueue
 
 	// sessionActive 标记当前是否处于直播会话中：弹幕触发只在会话内生效，
 	// 避免等待开播期间把录制状态机置为录制态（此时没有视频缓冲可回溯）。
@@ -129,6 +136,8 @@ func NewWithClient(cfg *config.Config, logger *slog.Logger, biliClient *bili.Cli
 		videoBuf:  videoBuf,
 		recorder:  ctrl,
 		dmDensity: newDensityCounter(cfg.Danmaku.WindowSeconds, cfg.Danmaku.DensityThreshold, cfg.Danmaku.Keywords),
+		ai:        ai.NewDeepSeek(cfg.AI, logger),
+		aiQueue:   newAIQueue(32), // 最多缓存 32 条待审核任务
 		settings:  Settings{Keyword: cfg.Keyword, Danmaku: cfg.Danmaku},
 	}
 	if cfg.Danmaku.Enabled {
@@ -144,6 +153,7 @@ func NewWithClient(cfg *config.Config, logger *slog.Logger, biliClient *bili.Cli
 func (p *Pipeline) Run(ctx context.Context) error {
 	logger := p.logger
 	defer p.asrEngine.Close()
+	defer p.ai.Close()
 
 	// ffmpeg 缺失属启动前置条件问题，直接报错而不是无限重试
 	if _, err := exec.LookPath(p.cfg.Recorder.FFmpegPath); err != nil {
@@ -297,12 +307,32 @@ func (p *Pipeline) onDanmakuMessage(msg danmaku.Message) {
 			return
 		}
 		at := time.Now()
-		p.logger.Info("[触发] 弹幕密度达标", "window_seconds", settings.Danmaku.WindowSeconds)
-		p.recorder.OnTrigger(at, "danmaku")
-		p.emit(Event{Type: EventTrigger, At: at, Source: "danmaku", Message: "弹幕密度达标"})
-		// 弹幕触发的会话同样纳入统一的停止延迟判定
-		p.detector.Touch(at)
-		p.dmDensity.consume()
+		p.logger.Info("[触发预判定] 弹幕密度达标，进入 AI 审核", "window_seconds", settings.Danmaku.WindowSeconds)
+		p.askAI(ctx, JudgeRequest{
+			At:             at,
+			Source:         "danmaku",
+			TriggerKeyword: settings.Danmaku.Keywords,
+			TriggerLevel:   "danmaku",
+			// 弹幕触发没有 ASR 文本可用，传最近弹幕文本拼接
+			Text:           "弹幕热度集中",
+			ContextBefore:  "",
+			DanmakuRecent:  p.collectRecentDanmaku(),
+			AutoTrigger: func() {
+				p.logger.Info("[AI 通过] 弹幕密度触发，自动放行")
+				p.recorder.OnTrigger(at, "danmaku")
+				p.emit(Event{Type: EventTrigger, At: at, Source: "danmaku", Message: "弹幕密度达标（AI 通过）"})
+				p.detector.Touch(at)
+				p.dmDensity.consume()
+			},
+			Enqueue: func(id string, reason string) {
+				p.logger.Info("[AI 灰区] 弹幕触发入队等待人工确认", "queue_id", id, "reason", reason)
+				p.dmDensity.consume() // 入队后清空窗口计数，避免同波弹幕反复入队
+			},
+			Reject: func(reason string) {
+				p.logger.Info("[AI 拒绝] 弹幕密度触发放弃", "reason", reason)
+				p.dmDensity.consume()
+			},
+		})
 	})
 }
 

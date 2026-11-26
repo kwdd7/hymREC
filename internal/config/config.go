@@ -71,6 +71,16 @@ func Default() *Config {
 			Listen:  "127.0.0.1:8080",
 		},
 
+		AI: AIConfig{
+			Enabled:          false, // 默认关闭；用户在 config.yaml 里填 api_key 后开启
+			Endpoint:         "https://api.deepseek.com",
+			Model:            "deepseek-chat",
+			Timeout:          5 * time.Second,
+			AutoApproveScore: 0.85,
+			MinScore:         0.5,
+			MaxContextChars:  4000,
+		},
+
 		LogLevel: "info",
 	}
 }
@@ -101,6 +111,7 @@ type Config struct {
 	Danmaku  DanmakuConfig  `yaml:"danmaku"`
 	Recorder RecorderConfig `yaml:"recorder"`
 	Web      WebConfig      `yaml:"web"`
+	AI       AIConfig       `yaml:"ai"`
 
 	// LogLevel 日志级别：debug | info | warn | error。
 	LogLevel string `yaml:"log_level"`
@@ -183,6 +194,35 @@ type WebConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
 	// Listen 监听地址；默认只监听本机回环地址，需要远程访问时改为 0.0.0.0:8080。
 	Listen string `yaml:"listen" json:"listen"`
+}
+
+// AIConfig DeepSeek 高光语义检测配置。
+// 作用：对关键词/弹幕触发的片段做二次审核，把"命中就切"升级为"理解内容再挑片段"。
+//
+// 判定流程：
+//   1. 关键词/弹幕正常触发 → 调用 DeepSeek API 判定语义高光分数
+//   2. score >= AutoApproveScore → 自动放行，直接开始录制
+//   3. MinScore <= score < AutoApproveScore → 入队等人工在监控面板确认
+//   4. score < MinScore → 直接丢弃
+//
+// API 调用失败时降级为"直接放行"，不阻塞主触发链路。
+type AIConfig struct {
+	// Enabled 是否启用 AI 审核；默认 false（关闭时等价老行为：命中即切）。
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// Endpoint DeepSeek API 基地址，默认 https://api.deepseek.com。
+	Endpoint string `yaml:"endpoint" json:"endpoint"`
+	// APIKey DeepSeek API 密钥（启用时必填）。
+	APIKey string `yaml:"api_key" json:"-"`
+	// Model 使用的模型，默认 deepseek-chat。
+	Model string `yaml:"model" json:"model"`
+	// Timeout 单次 AI 请求超时；超时后降级为直接放行。
+	Timeout time.Duration `yaml:"timeout" json:"timeout"`
+	// AutoApproveScore 自动放行阈值，0-1；>= 此分数直接触发录制。
+	AutoApproveScore float64 `yaml:"auto_approve_score" json:"auto_approve_score"`
+	// MinScore 最低分门槛；< 此分数直接丢弃不切片。
+	MinScore float64 `yaml:"min_score" json:"min_score"`
+	// MaxContextChars 传给 AI 的最大文本字符数（含 prompt），超了会截断。
+	MaxContextChars int `yaml:"max_context_chars" json:"max_context_chars"`
 }
 
 // Load 从文件读取配置；文件不存在时返回默认配置。
@@ -317,6 +357,25 @@ func (c *Config) fillDefaults() {
 	if c.ASR.Hotwords == nil {
 		c.ASR.Hotwords = d.ASR.Hotwords
 	}
+	// AI 默认值补齐：enabled 保持用户选择（默认 false），其余字段按需补默认
+	if c.AI.Endpoint == "" {
+		c.AI.Endpoint = d.AI.Endpoint
+	}
+	if c.AI.Model == "" {
+		c.AI.Model = d.AI.Model
+	}
+	if c.AI.Timeout == 0 {
+		c.AI.Timeout = d.AI.Timeout
+	}
+	if c.AI.AutoApproveScore == 0 {
+		c.AI.AutoApproveScore = d.AI.AutoApproveScore
+	}
+	if c.AI.MinScore == 0 {
+		c.AI.MinScore = d.AI.MinScore
+	}
+	if c.AI.MaxContextChars == 0 {
+		c.AI.MaxContextChars = d.AI.MaxContextChars
+	}
 }
 
 // Validate 校验配置合法性。
@@ -365,6 +424,26 @@ func (c *Config) Validate() error {
 		}
 		if len(c.Danmaku.Keywords) == 0 {
 			return fmt.Errorf("danmaku.enabled 为 true 时 danmaku.keywords 不能为空")
+		}
+	}
+	if c.AI.Enabled {
+		if c.AI.APIKey == "" {
+			return fmt.Errorf("ai.enabled 为 true 时 ai.api_key 不能为空")
+		}
+		if c.AI.Endpoint == "" {
+			return fmt.Errorf("ai.endpoint 不能为空")
+		}
+		if c.AI.Timeout <= 0 {
+			return fmt.Errorf("ai.timeout 必须为正")
+		}
+		if c.AI.AutoApproveScore < 0 || c.AI.AutoApproveScore > 1 {
+			return fmt.Errorf("ai.auto_approve_score 必须在 [0,1] 区间")
+		}
+		if c.AI.MinScore < 0 || c.AI.MinScore > 1 {
+			return fmt.Errorf("ai.min_score 必须在 [0,1] 区间")
+		}
+		if c.AI.MinScore >= c.AI.AutoApproveScore {
+			return fmt.Errorf("ai.min_score 必须小于 ai.auto_approve_score（需要留出人工审核灰区）")
 		}
 	}
 	return nil

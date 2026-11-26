@@ -17,6 +17,10 @@ const (
 	EventStreamRefresh = "stream_refresh"
 	EventBufferRestart = "buffer_restart"
 	EventError         = "error"
+	// AI 高光审核相关事件
+	EventAITrigger   = "ai_trigger"   // AI 判定高光，自动放行
+	EventAIDeferred  = "ai_deferred"  // AI 灰区，入队等人工确认
+	EventAIRefused   = "ai_refused"   // AI 判定非高光，直接拒绝
 )
 
 // Event 流水线事件：触发、切片产出、会话开始/结束与自愈动作。

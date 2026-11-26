@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -44,6 +45,11 @@ type Runner interface {
 	StopRecording() bool
 	UpdateSettings(pipeline.Settings)
 	CurrentSettings() pipeline.Settings
+
+	// AI 审核队列管理（DeepSeek 高光检测的人工闸门）
+	AIQueueSnapshot() []pipeline.QueueSnapshot
+	ApproveAIQueue(id string) bool
+	RejectAIQueue(id, reason string) bool
 }
 
 // App 录制服务的生命周期与状态。
@@ -206,6 +212,47 @@ func (a *App) StopRecording() error {
 	}
 	if !runner.StopRecording() {
 		return errors.New("当前没有进行中的录制")
+	}
+	return nil
+}
+
+// ---- AI 高光审核队列：DeepSeek 语义检测的人工闸门 ----
+
+// AIQueueSnapshot 返回当前待人工确认的 AI 审核队列。
+func (a *App) AIQueueSnapshot() []pipeline.QueueSnapshot {
+	a.mu.RLock()
+	runner := a.runner
+	a.mu.RUnlock()
+	if runner == nil {
+		return nil
+	}
+	return runner.AIQueueSnapshot()
+}
+
+// ApproveAIQueue 确认一条待审核项：执行自动触发回调，开始录制。
+func (a *App) ApproveAIQueue(id string) error {
+	a.mu.RLock()
+	runner := a.runner
+	a.mu.RUnlock()
+	if runner == nil {
+		return ErrNotRunning
+	}
+	if !runner.ApproveAIQueue(id) {
+		return fmt.Errorf("队列中找不到 ID=%s 的待审核项", id)
+	}
+	return nil
+}
+
+// RejectAIQueue 跳过一条待审核项（放弃切片）。
+func (a *App) RejectAIQueue(id, reason string) error {
+	a.mu.RLock()
+	runner := a.runner
+	a.mu.RUnlock()
+	if runner == nil {
+		return ErrNotRunning
+	}
+	if !runner.RejectAIQueue(id, reason) {
+		return fmt.Errorf("队列中找不到 ID=%s 的待审核项", id)
 	}
 	return nil
 }

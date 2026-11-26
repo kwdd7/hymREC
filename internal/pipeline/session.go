@@ -243,12 +243,12 @@ func (p *Pipeline) captureLoop(ctx context.Context) error {
 			}
 			continue
 		}
-		p.handleAudio(pcm)
+		p.handleAudio(ctx, pcm)
 	}
 }
 
-// handleAudio 处理一块音频：写环形缓冲 → VAD → ASR → 关键词检测 → 录制控制。
-func (p *Pipeline) handleAudio(pcm []int16) {
+// handleAudio 处理一块音频：写环形缓冲 → VAD → ASR → 关键词检测 → AI 审核 → 录制控制。
+func (p *Pipeline) handleAudio(ctx context.Context, pcm []int16) {
 	now := time.Now()
 	p.audioBuf.Write(pcm, now)
 
@@ -269,9 +269,29 @@ func (p *Pipeline) handleAudio(pcm []int16) {
 	p.setLastASR(text, now)
 	triggered, shouldStop := p.detector.Feed(text, now)
 	if triggered {
-		p.recorder.OnTrigger(now, "asr")
-		p.logger.Info("[触发] ASR 关键词命中", "text", text)
-		p.emit(Event{Type: EventTrigger, At: now, Source: "asr", Message: text})
+		p.logger.Info("[触发预判定] ASR 关键词命中，进入 AI 审核", "text", text)
+		// 构造上下文：前 30 秒 ASR 缓存 + 命中信息
+		ctxBefore := p.recentASR()
+		p.askAI(ctx, JudgeRequest{
+			At:            now,
+			Source:        "asr",
+			Text:          text,
+			ContextBefore: ctxBefore,
+			TriggerKeyword: text, // 关键词检测在内部做的，这里简化传当前文本
+			TriggerLevel:   "T1/T2/T3",
+			DanmakuRecent:  p.collectRecentDanmaku(),
+			AutoTrigger: func() {
+				p.recorder.OnTrigger(now, "asr")
+				p.logger.Info("[AI 通过] ASR 关键词触发，自动放行")
+				p.emit(Event{Type: EventTrigger, At: now, Source: "asr", Message: text + "（AI 通过）"})
+			},
+			Enqueue: func(id string, reason string) {
+				p.logger.Info("[AI 灰区] ASR 触发入队等待人工确认", "queue_id", id, "reason", reason)
+			},
+			Reject: func(reason string) {
+				p.logger.Info("[AI 拒绝] ASR 关键词触发放弃", "reason", reason)
+			},
+		})
 	}
 	if shouldStop {
 		p.finishRecording()
