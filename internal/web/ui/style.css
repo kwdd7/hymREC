@@ -336,6 +336,7 @@ textarea.input { resize: vertical; line-height: 1.6; min-height: 42px; }
   background: rgba(3, 7, 12, .55);
   backdrop-filter: blur(2px);
 }
+.scrim[hidden] { display: none; }
 
 .drawer {
   position: fixed;
@@ -351,6 +352,7 @@ textarea.input { resize: vertical; line-height: 1.6; min-height: 42px; }
   box-shadow: var(--shadow);
   animation: slide-in .18s ease-out;
 }
+.drawer[hidden] { display: none; }
 @keyframes slide-in { from { transform: translateX(18px); opacity: .4; } to { transform: none; opacity: 1; } }
 
 .drawer-head {

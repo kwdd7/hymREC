@@ -151,6 +151,14 @@ func (c *Controller) OnStop() *Session {
 	return sess
 }
 
+// Rotate 结束当前切片并立即开始下一段（用于连续录制模式定时分段）。
+// 返回刚完成的会话（可能为 nil）。
+func (c *Controller) Rotate(at time.Time) *Session {
+	sess := c.OnStop()
+	c.OnTrigger(at, "continuous")
+	return sess
+}
+
 // mergeSegments 将分段列表合并为最终切片文件（ts 或 mp4）。
 func mergeSegments(cfg ControllerConfig, segments []string, sess *Session) (string, error) {
 	stamp := sess.TriggerAt.Format("20060102_150405")

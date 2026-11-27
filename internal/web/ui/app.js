@@ -148,7 +148,7 @@
 
     $('btn-start').disabled = Boolean(svc.running);
     $('btn-stop').disabled = !svc.running;
-    $('btn-trigger').disabled = !(svc.running && svc.state === 'live');
+    $('btn-trigger').disabled = !(svc.running && (svc.state === 'live' || svc.state === 'recording'));
     $('btn-endrec').disabled = !(snap.recorder && snap.recorder.recording);
 
     const room = snap.room || {};

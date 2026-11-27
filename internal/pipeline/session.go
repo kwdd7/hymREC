@@ -3,11 +3,14 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Maicarons/hymREC/internal/bili"
 	"github.com/Maicarons/hymREC/internal/capture"
+	"github.com/Maicarons/hymREC/internal/recorder"
 )
 
 const (
@@ -63,6 +66,15 @@ func (p *Pipeline) runSession(ctx context.Context) error {
 	defer cancel()
 
 	var wg sync.WaitGroup
+
+	// 连续录制模式 / 话题检测模式：开播即录 goroutine。
+	if p.cfg.Recorder.ContinuousMode || p.cfg.Recorder.TopicMode {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.runContinuous(sessCtx)
+		}()
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -267,6 +279,9 @@ func (p *Pipeline) handleAudio(ctx context.Context, pcm []int16) {
 	}
 
 	p.setLastASR(text, now)
+	if p.cfg.Recorder.TopicMode && p.topic != nil {
+		p.topic.AddText(text, now)
+	}
 	triggered, shouldStop := p.detector.Feed(text, now)
 	if triggered {
 		p.logger.Info("[触发预判定] ASR 关键词命中，进入 AI 审核", "text", text)
@@ -295,5 +310,104 @@ func (p *Pipeline) handleAudio(ctx context.Context, pcm []int16) {
 	}
 	if shouldStop {
 		p.finishRecording()
+	}
+}
+
+// runContinuous 开播即录模式：TopicMode=true 时每秒检测话题漂移 + FallbackMinutes 兜底；
+// TopicMode=false 时退化为原来的 SegmentMinutes 定时间隔分段。
+func (p *Pipeline) runContinuous(ctx context.Context) {
+	now := time.Now()
+	topicMode := p.cfg.Recorder.TopicMode
+
+	source := "continuous"
+	if topicMode {
+		source = "topic"
+	}
+	p.recorder.OnTrigger(now, source)
+
+	if topicMode {
+		fallback := p.cfg.Recorder.FallbackMinutes
+		if fallback <= 0 {
+			fallback = 30
+		}
+		p.topic.Reset()
+		p.logger.Info("[话题模式] 开播即录 + 话题切换自动分段", "fallback_minutes", fallback)
+		p.emit(Event{Type: EventTrigger, At: now, Source: "topic", Message: "话题模式启动"})
+
+		// 两条并行触发：每秒 CheckShift + 兜底 ticker
+		secTicker := time.NewTicker(time.Second)
+		defer secTicker.Stop()
+		fbTicker := time.NewTicker(time.Duration(fallback) * time.Minute)
+		defer fbTicker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-fbTicker.C:
+				at := time.Now()
+				p.logger.Info("[话题模式] 兜底时间到，强制分段")
+				p.doRotate(at, "fallback")
+			case <-secTicker.C:
+				if p.topic.CheckShift(time.Now()) {
+					at := time.Now()
+					words := p.topic.CurrentWords()
+					p.logger.Info("[话题模式] 检测到话题漂移，触发分段", "current_topic", strings.Join(words, "/"))
+					p.doRotate(at, "topic_shift")
+				}
+			}
+		}
+	} else {
+		// 退化为简单定时分段
+		segMin := p.cfg.Recorder.SegmentMinutes
+		if segMin <= 0 {
+			segMin = 3
+		}
+		interval := time.Duration(segMin) * time.Minute
+		p.logger.Info("[连续模式] 开播即录", "segment_minutes", segMin)
+		p.emit(Event{Type: EventTrigger, At: now, Source: "continuous", Message: "连续模式启动"})
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				p.doRotate(time.Now(), "continuous")
+			}
+		}
+	}
+}
+
+// doRotate 统一的分段动作：Rotate + 日志 + 事件发送。
+func (p *Pipeline) doRotate(at time.Time, source string) {
+	sess := p.recorder.Rotate(at)
+	if sess != nil && sess.Output != "" {
+		dur := sess.StopAt.Sub(sess.TriggerAt).Round(time.Second)
+		p.logger.Info("[分段完成]", "source", source, "duration", dur, "output", sess.Output)
+		p.emit(Event{Type: EventClipDone, At: at, Source: source, Message: sess.Output})
+
+		// 弹幕 sidecar 导出
+		p.exportDanmakuSidecar(sess)
+	}
+}
+
+// exportDanmakuSidecar 为一个 video 切片导出同名 .ass + .json 弹幕 sidecar。
+func (p *Pipeline) exportDanmakuSidecar(sess *recorder.Session) {
+	if !p.cfg.Danmaku.Sidecar || p.dmRec == nil || sess == nil {
+		return
+	}
+	// basePath = 去掉扩展名的视频文件路径
+	ext := filepath.Ext(sess.Output)
+	basePath := strings.TrimSuffix(sess.Output, ext)
+
+	files, err := p.dmRec.ExportSidecar(basePath, sess.TriggerAt, sess.StopAt)
+	if err != nil {
+		p.logger.Warn("[弹幕导出失败]", "err", err)
+		return
+	}
+	if len(files) > 0 {
+		p.logger.Info("[弹幕 sidecar 已导出]", "files", strings.Join(files, ", "))
 	}
 }

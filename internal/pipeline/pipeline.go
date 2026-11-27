@@ -45,6 +45,12 @@ type Pipeline struct {
 
 	dmDensity *densityCounter
 
+	// topic 话题签名漂移检测器（仅 TopicMode 下启用）。
+	topic *TopicDetector
+
+	// dmRec 弹幕 sidecar 录制器（sidecar=true 时启用）。
+	dmRec *danmaku.Recorder
+
 	// ai Highlighter 高光语义审核接口；关闭时为 noopHighlighter（直接放行）。
 	ai ai.Highlighter
 
@@ -137,6 +143,14 @@ func NewWithClient(cfg *config.Config, logger *slog.Logger, biliClient *bili.Cli
 		videoBuf:  videoBuf,
 		recorder:  ctrl,
 		dmDensity: newDensityCounter(cfg.Danmaku.WindowSeconds, cfg.Danmaku.DensityThreshold, cfg.Danmaku.Keywords),
+		topic: NewTopicDetector(cfg.Recorder.TopicWindowSeconds, cfg.Recorder.TopicTopK, cfg.Recorder.TopicShiftThreshold),
+		dmRec: danmaku.NewRecorder(func() time.Duration {
+			mins := cfg.Danmaku.SidecarKeepMinutes
+			if mins <= 0 {
+				mins = 45
+			}
+			return time.Duration(mins) * time.Minute
+		}()),
 		ai: ai.NewDeepSeek(ai.Config{
 			Enabled:          cfg.AI.Enabled,
 			Endpoint:         cfg.AI.Endpoint,
@@ -259,6 +273,7 @@ func (p *Pipeline) finishRecording() {
 			Size:    size,
 			Message: "切片已产出",
 		})
+		p.exportDanmakuSidecar(sess)
 		return
 	}
 	p.logger.Warn("[切片完成] 未找到可用的缓冲分段", "trigger_at", sess.TriggerAt.Format("15:04:05"))
@@ -267,10 +282,15 @@ func (p *Pipeline) finishRecording() {
 // setupDanmaku 获取弹幕服务器信息（token + 专属地址）并配置客户端。
 // B 站公共弹幕服务器已要求 token，须经 getDanmuInfo（wbi 签名）获取。
 func (p *Pipeline) setupDanmaku(logger *slog.Logger) {
+	if p.dmClient == nil {
+		return
+	}
+	realID := p.realRoomID()
+	p.dmClient.SetRoomID(realID)
 	if err := p.bili.EnsureBuvid3(); err != nil {
 		logger.Warn("获取 buvid3 失败（弹幕连接可能受影响）", "err", err)
 	}
-	info, err := p.bili.GetDanmuInfo(p.realRoomID())
+	info, err := p.bili.GetDanmuInfo(realID)
 	if err != nil {
 		logger.Warn("获取弹幕服务器信息失败，使用公共服务器（可能连接失败）", "err", err)
 		return
@@ -278,10 +298,10 @@ func (p *Pipeline) setupDanmaku(logger *slog.Logger) {
 	host := info.HostList[0]
 	wsURL := fmt.Sprintf("wss://%s:%d/sub", host.Host, host.WSSPort)
 	p.dmClient.SetEndpoint(wsURL, info.Token)
-	logger.Info("弹幕服务器就绪", "host", host.Host, "port", host.WSSPort)
+	logger.Info("弹幕服务器就绪", "host", host.Host, "port", host.WSSPort, "room_id", realID)
 }
 
-// onDanmakuMessage 弹幕回调：统计关键词密度。
+// onDanmakuMessage 弹幕回调：统计关键词密度 + 话题检测语料喂入。
 func (p *Pipeline) onDanmakuMessage(msg danmaku.Message) {
 	if !p.sessionActive.Load() {
 		return
@@ -291,6 +311,12 @@ func (p *Pipeline) onDanmakuMessage(msg danmaku.Message) {
 		return
 	}
 	now := time.Now()
+	if p.cfg.Recorder.TopicMode && p.topic != nil {
+		p.topic.AddText(text, now)
+	}
+	if p.cfg.Danmaku.Sidecar && p.dmRec != nil {
+		p.dmRec.Add(text, now)
+	}
 	counted, dense := p.dmDensity.countHit(text, now)
 	if !counted {
 		return

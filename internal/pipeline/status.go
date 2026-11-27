@@ -14,6 +14,7 @@ const (
 	EventSessionEnd    = "session_end"
 	EventTrigger       = "trigger"
 	EventClip          = "clip"
+	EventClipDone      = "clip_done"     // 连续模式定时分段产出
 	EventStreamRefresh = "stream_refresh"
 	EventBufferRestart = "buffer_restart"
 	EventError         = "error"

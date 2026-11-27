@@ -168,6 +168,12 @@ type DanmakuConfig struct {
 	WindowSeconds int `yaml:"window_seconds"`
 	// ConfirmDelay 弹幕触发后的确认延迟，用于降低误触发。
 	ConfirmDelay time.Duration `yaml:"confirm_delay"`
+
+	// === 弹幕 sidecar（独立字幕文件）===
+	// Sidecar 录制切片时同步导出弹幕 sidecar 文件（.ass 飘动字幕 + .json 结构化）。
+	Sidecar bool `yaml:"sidecar"`
+	// SidecarKeepMinutes 弹幕滑窗保留时长（分钟），需 ≥ 最大切片时长（fallback_minutes）。
+	SidecarKeepMinutes int `yaml:"sidecar_keep_minutes"`
 }
 
 // RecorderConfig 录制输出配置。
@@ -186,6 +192,24 @@ type RecorderConfig struct {
 	FilenamePrefix string `yaml:"filename_prefix"`
 	// FFmpegPath ffmpeg 可执行文件路径。
 	FFmpegPath string `yaml:"ffmpeg_path"`
+
+	// ============ 录制模式 ============
+	// ContinuousMode 开播即录模式：不等待关键词/弹幕触发，开播后立即录制。
+	ContinuousMode bool `yaml:"continuous_mode"`
+	// SegmentMinutes 简单分段模式下每个切片的时长（分钟），TopicMode=false 时使用。
+	SegmentMinutes int `yaml:"segment_minutes"`
+
+	// ============ L1 话题签名漂移检测 ============
+	// TopicMode 开启话题检测切片：开播即录 + 话题切换时自动分段 + FallbackMinutes 兜底。
+	TopicMode bool `yaml:"topic_mode"`
+	// TopicWindowSeconds 话题签名的滑动窗口（秒），窗口内的弹幕+ASR 文本用于计算当前话题。
+	TopicWindowSeconds int `yaml:"topic_window_seconds"`
+	// TopicTopK 话题签名取高频词前 K 个。
+	TopicTopK int `yaml:"topic_top_k"`
+	// TopicShiftThreshold 话题切换阈值（Jaccard 相似度 ≤ 该值时判定为话题漂移）。
+	TopicShiftThreshold float64 `yaml:"topic_shift_threshold"`
+	// FallbackMinutes 兜底强制切片时长（分钟），避免长时间无话题变化时录成巨大一片。
+	FallbackMinutes int `yaml:"fallback_minutes"`
 }
 
 // WebConfig 监控面板配置。

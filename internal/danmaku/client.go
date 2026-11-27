@@ -73,6 +73,13 @@ func (c *Client) SetEndpoint(url, token string) {
 	c.opts.Token = token
 }
 
+// SetRoomID 更新真实房间号（短号 → 长号解析后调用）。
+func (c *Client) SetRoomID(roomID int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opts.RoomID = roomID
+}
+
 // Connected 返回当前是否已连接并认证成功。
 func (c *Client) Connected() bool { return c.connected.Load() }
 
