@@ -155,6 +155,18 @@ func (f *fakeBackend) ClipPath(name string) (string, bool) {
 	return "", false
 }
 
+func (f *fakeBackend) AIQueueSnapshot() []pipeline.QueueSnapshot {
+	return nil
+}
+
+func (f *fakeBackend) ApproveAIQueue(id string) error {
+	return nil
+}
+
+func (f *fakeBackend) RejectAIQueue(id, reason string) error {
+	return nil
+}
+
 func (f *fakeBackend) SubscribeEvents() ([]pipeline.Event, <-chan pipeline.Event, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

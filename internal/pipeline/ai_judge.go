@@ -43,7 +43,8 @@ func (p *Pipeline) askAI(ctx context.Context, req JudgeRequest) {
 	}
 
 	// 同步先试：AI 调用很快（deepseek-chat 通常 <1s），如果是 noopHighlighter 立即返回
-	if result, err := p.ai.Judge(ctx, jinput); err == nil {
+	result, err := p.ai.Judge(ctx, jinput)
+	if err == nil {
 		p.applyAIResult(req, result)
 		return
 	}

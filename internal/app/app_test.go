@@ -98,6 +98,18 @@ func (f *fakeRunner) CurrentSettings() pipeline.Settings {
 	return pipeline.Settings{}
 }
 
+func (f *fakeRunner) AIQueueSnapshot() []pipeline.QueueSnapshot {
+	return nil
+}
+
+func (f *fakeRunner) ApproveAIQueue(id string) bool {
+	return false
+}
+
+func (f *fakeRunner) RejectAIQueue(id, reason string) bool {
+	return false
+}
+
 func (f *fakeRunner) emit(ev pipeline.Event) {
 	f.mu.Lock()
 	fn := f.onEvent

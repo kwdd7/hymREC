@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,9 +137,18 @@ func NewWithClient(cfg *config.Config, logger *slog.Logger, biliClient *bili.Cli
 		videoBuf:  videoBuf,
 		recorder:  ctrl,
 		dmDensity: newDensityCounter(cfg.Danmaku.WindowSeconds, cfg.Danmaku.DensityThreshold, cfg.Danmaku.Keywords),
-		ai:        ai.NewDeepSeek(cfg.AI, logger),
-		aiQueue:   newAIQueue(32), // 最多缓存 32 条待审核任务
-		settings:  Settings{Keyword: cfg.Keyword, Danmaku: cfg.Danmaku},
+		ai: ai.NewDeepSeek(ai.Config{
+			Enabled:          cfg.AI.Enabled,
+			Endpoint:         cfg.AI.Endpoint,
+			APIKey:           cfg.AI.APIKey,
+			Model:            cfg.AI.Model,
+			Timeout:          cfg.AI.Timeout,
+			AutoApproveScore: cfg.AI.AutoApproveScore,
+			MinScore:         cfg.AI.MinScore,
+			MaxContextChars:  cfg.AI.MaxContextChars,
+		}, logger),
+		aiQueue:  newAIQueue(32), // 最多缓存 32 条待审核任务
+		settings: Settings{Keyword: cfg.Keyword, Danmaku: cfg.Danmaku},
 	}
 	if cfg.Danmaku.Enabled {
 		p.dmClient = danmaku.New(danmaku.Options{
@@ -308,10 +318,11 @@ func (p *Pipeline) onDanmakuMessage(msg danmaku.Message) {
 		}
 		at := time.Now()
 		p.logger.Info("[触发预判定] 弹幕密度达标，进入 AI 审核", "window_seconds", settings.Danmaku.WindowSeconds)
-		p.askAI(ctx, JudgeRequest{
+		// 弹幕回调是异步定时器，没有链路 ctx；AI 调用本身受 cfg.AI.Timeout 约束，不会无限阻塞。
+		p.askAI(context.Background(), JudgeRequest{
 			At:             at,
 			Source:         "danmaku",
-			TriggerKeyword: settings.Danmaku.Keywords,
+			TriggerKeyword: strings.Join(settings.Danmaku.Keywords, "/"),
 			TriggerLevel:   "danmaku",
 			// 弹幕触发没有 ASR 文本可用，传最近弹幕文本拼接
 			Text:           "弹幕热度集中",
